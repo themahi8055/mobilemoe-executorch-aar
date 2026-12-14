@@ -42,7 +42,7 @@ jobs:
           python -m pip install --upgrade pip
           # ExecuTorch 1.6 full wheel pins torch==2.15.0; CPU wheel avoids CUDA download weight.
           pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
-          pip install cmake ninja
+          pip install cmake ninja pyyaml
 
       - name: Point CMake at host torch (TorchAO needs Torch include dirs)
         run: |

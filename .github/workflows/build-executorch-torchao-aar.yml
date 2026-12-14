@@ -12,18 +12,22 @@ permissions:
 jobs:
   build-aar:
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 240
     env:
       PYTHON_EXECUTABLE: python3
       ANDROID_ABIS: arm64-v8a
       EXECUTORCH_CMAKE_BUILD_TYPE: Release
       BUILD_AAR_DIR: aar-out
+    defaults:
+      run:
+        working-directory: executorch
     steps:
       - name: Checkout ExecuTorch v1.6.0 with submodules
         uses: actions/checkout@v4
         with:
           repository: pytorch/executorch
           ref: v1.6.0
+          path: executorch
           submodules: recursive
           fetch-depth: 1
 
@@ -122,7 +126,7 @@ jobs:
         with:
           name: executorch-1.6.0-torchao-arm64
           path: |
-            aar-out/executorch-1.6.0-torchao-arm64.aar
-            aar-out/executorch.aar.sha256
+            executorch/aar-out/executorch-1.6.0-torchao-arm64.aar
+            executorch/aar-out/executorch.aar.sha256
           if-no-files-found: error
           retention-days: 30

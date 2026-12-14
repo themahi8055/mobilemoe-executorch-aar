@@ -1,0 +1,128 @@
+name: Build ExecuTorch 1.6.0 ARM64 AAR with TorchAO
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-executorch-torchao-aar.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-aar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      PYTHON_EXECUTABLE: python3
+      ANDROID_ABIS: arm64-v8a
+      EXECUTORCH_CMAKE_BUILD_TYPE: Release
+      BUILD_AAR_DIR: aar-out
+    steps:
+      - name: Checkout ExecuTorch v1.6.0 with submodules
+        uses: actions/checkout@v4
+        with:
+          repository: pytorch/executorch
+          ref: v1.6.0
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install Python build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          # ExecuTorch 1.6 full wheel pins torch==2.15.0; CPU wheel avoids CUDA download weight.
+          pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install cmake ninja
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK and NDK r28c
+        uses: android-actions/setup-android@v3
+
+      - name: Install exact Android packages
+        run: |
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;28.2.13676358"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Enable TorchAO monolithic kernels in upstream Android build
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('scripts/build_android_library.sh')
+          s = p.read_text()
+          needle = '    -DANDROID_PLATFORM=android-26 \\\n'
+          inject = (
+              '    -DEXECUTORCH_BUILD_KERNELS_TORCHAO=ON \\\n'
+              '    -DEXECUTORCH_BUILD_CPUINFO=ON \\\n'
+              '    -DEXECUTORCH_BUILD_PTHREADPOOL=ON \\\n'
+              '    -DEXECUTORCH_BUILD_XNNPACK=ON \\\n'
+          )
+          if needle not in s:
+              raise SystemExit('CMake args injection point not found')
+          if 'EXECUTORCH_BUILD_KERNELS_TORCHAO' not in s:
+              s = s.replace(needle, needle + inject, 1)
+          p.write_text(s)
+          print('Injected TorchAO CMake flags into scripts/build_android_library.sh')
+
+          jni_cmake = Path('extension/android/CMakeLists.txt')
+          jc = jni_cmake.read_text()
+          jni_needle = 'if(TARGET quantized_kernels)\n  list(APPEND link_libraries quantized_kernels quantized_ops_lib)\n  executorch_target_link_options_shared_lib(quantized_ops_lib)\nendif()\n'
+          jni_inject = (
+              '\nif(TARGET torchao_ops_executorch)\n'
+              '  executorch_target_link_options_shared_lib(torchao_ops_executorch)\n'
+              '  list(APPEND link_libraries torchao_ops_executorch)\n'
+              'endif()\n'
+          )
+          if jni_needle not in jc:
+              raise SystemExit('JNI CMakeLists.txt injection point not found')
+          if 'torchao_ops_executorch' not in jc:
+              jc = jc.replace(jni_needle, jni_needle + jni_inject, 1)
+          jni_cmake.write_text(jc)
+          print('Injected torchao_ops_executorch into extension/android/CMakeLists.txt')
+          PY
+          grep -n 'KERNELS_TORCHAO\|CPUINFO\|PTHREADPOOL\|XNNPACK' scripts/build_android_library.sh
+          grep -n 'torchao_ops_executorch' extension/android/CMakeLists.txt
+
+      - name: Build monolithic ExecuTorch AAR
+        run: |
+          set -eux
+          mkdir -p "$BUILD_AAR_DIR"
+          bash scripts/build_android_library.sh
+
+      - name: Verify native library contains TorchAO operators
+        run: |
+          set -eux
+          SO=cmake-out-android-so/arm64-v8a/libexecutorch.so
+          test -s "$SO"
+          file "$SO"
+          strings "$SO" | grep -F 'torchao::_shared_embedding_4bit'
+          strings "$SO" | grep -F 'torchao::_linear_8bit_act_4bit_weight'
+          unzip -l "$BUILD_AAR_DIR/executorch.aar" | grep 'jni/arm64-v8a/libexecutorch.so'
+
+      - name: Name artifact with SHA256
+        run: |
+          set -eux
+          sha256sum "$BUILD_AAR_DIR/executorch.aar" | tee "$BUILD_AAR_DIR/executorch.aar.sha256"
+          cp "$BUILD_AAR_DIR/executorch.aar" "$BUILD_AAR_DIR/executorch-1.6.0-torchao-arm64.aar"
+
+      - name: Upload AAR artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: executorch-1.6.0-torchao-arm64
+          path: |
+            aar-out/executorch-1.6.0-torchao-arm64.aar
+            aar-out/executorch.aar.sha256
+          if-no-files-found: error
+          retention-days: 30
